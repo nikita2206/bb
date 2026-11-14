@@ -275,6 +275,74 @@ describe("Codex ChatGPT client", () => {
     expect(requestBody.text).toBeUndefined();
   });
 
+  it("retries with low reasoning when the workspace does not allow none", async () => {
+    const homeDir = await makeTempHome();
+    await writeCodexAuth({
+      homeDir,
+      accessToken: createAccessToken({
+        accountId: "account-123",
+        expSeconds: Math.floor(Date.now() / 1000) + 3600,
+      }),
+      refreshToken: "refresh-token",
+    });
+    const fetchMock = setupFetchMock();
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            detail:
+              "This reasoning level isn't available for the selected model in your workspace.",
+            error: {
+              type: "invalid_request_error",
+              code: "reasoning_effort_not_allowed",
+            },
+          },
+          { status: 403 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        sseResponse([{ type: "response.output_text.delta", delta: "Title" }]),
+      );
+
+    const result = await completeCodexInference(
+      { model: "gpt-5.6-luna", prompt: "Return a title", timeoutMs: 10000 },
+      new AbortController().signal,
+    );
+
+    expect(result).toBe("Title");
+    const efforts = fetchMock.mock.calls.map(
+      ([, init]) => JSON.parse(textBodyFromInit(init)).reasoning.effort,
+    );
+    expect(efforts).toEqual(["none", "low"]);
+  });
+
+  it("does not retry other 403 errors", async () => {
+    const homeDir = await makeTempHome();
+    await writeCodexAuth({
+      homeDir,
+      accessToken: createAccessToken({
+        accountId: "account-123",
+        expSeconds: Math.floor(Date.now() / 1000) + 3600,
+      }),
+      refreshToken: "refresh-token",
+    });
+    const fetchMock = setupFetchMock();
+    fetchMock.mockResolvedValueOnce(
+      Response.json(
+        { error: { type: "invalid_request_error", code: "model_not_allowed" } },
+        { status: 403 },
+      ),
+    );
+
+    await expect(
+      completeCodexInference(
+        { model: "gpt-5.6-luna", prompt: "Return a title", timeoutMs: 10000 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("HTTP 403");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("runs plain-text inference with Codex API key auth from ~/.codex/auth.json", async () => {
     const homeDir = await makeTempHome();
     await writeCodexApiKeyAuth({

@@ -104,11 +104,13 @@ interface CodexHttpErrorArgs {
   response: Response;
 }
 
+type CodexReasoningEffort = "none" | "low";
+
 interface CodexResponsesRequest {
   model: string;
   instructions: string;
   reasoning: {
-    effort: "none";
+    effort: CodexReasoningEffort;
   };
   store: boolean;
   stream: boolean;
@@ -668,12 +670,13 @@ async function readResponseTextFromSse(
 
 function buildCodexResponsesRequest(
   command: InferenceCompleteCommand,
+  effort: CodexReasoningEffort,
 ): CodexResponsesRequest {
   return {
     model: command.model,
     instructions:
       "Follow the user prompt. Reply with only the requested text, without quotes or commentary.",
-    reasoning: { effort: "none" },
+    reasoning: { effort },
     store: false,
     stream: true,
     input: [
@@ -764,14 +767,47 @@ async function fetchResponses(args: ResponsesFetchArgs): Promise<Response> {
       });
 }
 
+async function rejectsReasoningEffort(
+  response: Response,
+  deadline: CodexRequestDeadline,
+): Promise<boolean> {
+  if (response.status !== 400 && response.status !== 403) {
+    return false;
+  }
+  const text = await readLimitedResponseText(response.clone(), {
+    deadline,
+    maxBytes: CODEX_ERROR_TEXT_MAX_BYTES,
+    overflowBehavior: "truncate",
+  }).catch(() => "");
+  try {
+    const body = toJsonObject(parseJsonValue(text));
+    const error = body?.error ? toJsonObject(body.error) : null;
+    return optionalString(error?.code) === "reasoning_effort_not_allowed";
+  } catch {
+    return false;
+  }
+}
+
 export async function completeCodexInference(
   command: InferenceCompleteCommand,
   signal: AbortSignal,
 ): Promise<string> {
   const deadline = createCodexRequestDeadline(command.timeoutMs, signal);
   const auth = await readCodexAuthCredentials();
-  const request = buildCodexResponsesRequest(command);
-  const response = await fetchResponses({ auth, command, deadline, request });
+  let response = await fetchResponses({
+    auth,
+    command,
+    deadline,
+    request: buildCodexResponsesRequest(command, "none"),
+  });
+  if (await rejectsReasoningEffort(response, deadline)) {
+    response = await fetchResponses({
+      auth,
+      command,
+      deadline,
+      request: buildCodexResponsesRequest(command, "low"),
+    });
+  }
 
   if (!response.ok) {
     throw await createCodexHttpError({
