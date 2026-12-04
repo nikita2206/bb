@@ -56,7 +56,17 @@ const ACTIVE_THREAD_STATUSES = new Set(["starting", "working"]);
 const DEFAULT_PROJECT_COLOR = "blue";
 const DEFAULT_LABEL_COLOR = "gray";
 
-const PRESET_ENVIRONMENTS = ["project-default", "worktree"] as const;
+const PRESET_ENVIRONMENTS = [
+  "project-default",
+  "worktree",
+  "provider",
+] as const;
+const ENVIRONMENT_PROVIDER_OPTION = {
+  type: "string",
+  placeholder: "id",
+  description:
+    "Environment provider to start the thread in, as `bb environment providers` lists it; requires --environment provider",
+} as const;
 
 const JSON_OPTION = {
   type: "boolean",
@@ -497,17 +507,30 @@ async function listPresets(domain: TasksDomain): Promise<Preset[]> {
 }
 
 function presetEnvironmentLabel(preset: Preset): string {
-  return preset.environmentKind === "new-worktree"
-    ? "worktree"
-    : "project-default";
+  switch (preset.environmentKind) {
+    case "new-worktree":
+      return "worktree";
+    case "environment-provider":
+      return `provider:${preset.environmentProviderId}`;
+    case "project-default":
+      return "project-default";
+  }
 }
 
 function presetEnvironmentKind(
   value: (typeof PRESET_ENVIRONMENTS)[number] | undefined,
   fallback: Preset["environmentKind"],
 ): Preset["environmentKind"] {
-  if (value === undefined) return fallback;
-  return value === "worktree" ? "new-worktree" : "project-default";
+  switch (value) {
+    case undefined:
+      return fallback;
+    case "worktree":
+      return "new-worktree";
+    case "provider":
+      return "environment-provider";
+    case "project-default":
+      return "project-default";
+  }
 }
 
 function presetServiceTier(
@@ -548,17 +571,46 @@ async function resolveMachineId(
   return matches[0]!.id;
 }
 
+async function resolveEnvironmentProviderId(
+  domain: TasksDomain,
+  id: string,
+): Promise<string> {
+  const providers = tasksRpcContract.listEnvironmentProviders.output.parse(
+    await domain.listEnvironmentProviders(
+      tasksRpcContract.listEnvironmentProviders.input.parse({}),
+    ),
+  ).providers;
+  if (!providers.some((provider) => provider.id === id.trim())) {
+    throw new CliError(
+      `environment provider not found: ${id} (available: ${providers.map((provider) => provider.id).join(", ") || "none"})`,
+      { code: "environment_provider_not_found" },
+    );
+  }
+  return id.trim();
+}
+
 function validatePresetTargetOptions(input: {
   environmentKind: Preset["environmentKind"];
   baseBranch: string | undefined;
   machine: string | undefined;
+  environmentProvider: string | undefined;
 }): void {
-  if (input.environmentKind === "new-worktree") return;
-  if (input.baseBranch !== undefined) {
+  const kind = input.environmentKind;
+  if (input.baseBranch !== undefined && kind !== "new-worktree") {
     throw new CliError("--base-branch requires --environment worktree");
   }
-  if (input.machine !== undefined) {
-    throw new CliError("--machine requires --environment worktree");
+  if (input.machine !== undefined && kind === "project-default") {
+    throw new CliError(
+      "--machine requires --environment worktree or --environment provider",
+    );
+  }
+  if (
+    input.environmentProvider !== undefined &&
+    kind !== "environment-provider"
+  ) {
+    throw new CliError(
+      "--environment-provider requires --environment provider",
+    );
   }
 }
 
@@ -2366,7 +2418,7 @@ export function registerTasksCli(
               values: PRESET_ENVIRONMENTS,
               default: "project-default",
               description:
-                "Where the thread runs; --base-branch and --machine require worktree",
+                "Where the thread runs: the project default, a new worktree (--base-branch, --machine), or an environment provider (--environment-provider, --machine)",
             },
             "base-branch": {
               type: "string",
@@ -2376,8 +2428,10 @@ export function registerTasksCli(
             machine: {
               type: "string",
               placeholder: "id-or-name",
-              description: "Enrolled machine that hosts the worktree",
+              description:
+                "Enrolled machine that hosts the worktree or the provider's environment",
             },
+            "environment-provider": ENVIRONMENT_PROVIDER_OPTION,
             instructions: {
               type: "string",
               placeholder: "text",
@@ -2393,11 +2447,21 @@ export function registerTasksCli(
               );
               const baseBranch = input.options["base-branch"];
               const machine = input.options.machine;
+              const environmentProvider = input.options["environment-provider"];
               validatePresetTargetOptions({
                 environmentKind,
                 baseBranch,
                 machine,
+                environmentProvider,
               });
+              if (
+                environmentKind === "environment-provider" &&
+                environmentProvider === undefined
+              ) {
+                throw new CliError(
+                  "--environment provider requires --environment-provider <id>",
+                );
+              }
               const result = tasksRpcContract.createPreset.output.parse(
                 await domain.createPreset(
                   tasksRpcContract.createPreset.input.parse({
@@ -2417,6 +2481,13 @@ export function registerTasksCli(
                       machine === undefined
                         ? null
                         : await resolveMachineId(domain, machine),
+                    environmentProviderId:
+                      environmentProvider === undefined
+                        ? null
+                        : await resolveEnvironmentProviderId(
+                            domain,
+                            environmentProvider,
+                          ),
                     instructions: input.options.instructions ?? "",
                   }),
                 ),
@@ -2472,7 +2543,7 @@ export function registerTasksCli(
               type: "enum",
               values: PRESET_ENVIRONMENTS,
               description:
-                "Where the thread runs; switching to project-default clears --base-branch and --machine",
+                "Where the thread runs; switching clears the target options (--base-branch, --machine, --environment-provider) not given again",
             },
             "base-branch": {
               type: "string",
@@ -2482,8 +2553,10 @@ export function registerTasksCli(
             machine: {
               type: "string",
               placeholder: "id-or-name",
-              description: "Enrolled machine that hosts the worktree",
+              description:
+                "Enrolled machine that hosts the worktree or the provider's environment",
             },
+            "environment-provider": ENVIRONMENT_PROVIDER_OPTION,
             instructions: {
               type: "string",
               placeholder: "text",
@@ -2504,11 +2577,24 @@ export function registerTasksCli(
               );
               const baseBranch = input.options["base-branch"];
               const machine = input.options.machine;
+              const environmentProvider = input.options["environment-provider"];
               validatePresetTargetOptions({
                 environmentKind,
                 baseBranch,
                 machine,
+                environmentProvider,
               });
+              const switching = environmentKind !== preset.environmentKind;
+              if (
+                switching &&
+                environmentKind === "environment-provider" &&
+                environmentProvider === undefined
+              ) {
+                throw new CliError(
+                  "--environment provider requires --environment-provider <id>",
+                );
+              }
+              const unset = switching ? null : undefined;
               const result = tasksRpcContract.updatePreset.output.parse(
                 await domain.updatePreset(
                   tasksRpcContract.updatePreset.input.parse({
@@ -2526,18 +2612,18 @@ export function registerTasksCli(
                       environmentOption === undefined
                         ? undefined
                         : environmentKind,
-                    baseBranch:
-                      environmentOption !== undefined &&
-                      environmentKind === "project-default"
-                        ? null
-                        : baseBranch,
+                    baseBranch: baseBranch ?? unset,
                     machineId:
-                      environmentOption !== undefined &&
-                      environmentKind === "project-default"
-                        ? null
-                        : machine === undefined
-                          ? undefined
-                          : await resolveMachineId(domain, machine),
+                      machine === undefined
+                        ? unset
+                        : await resolveMachineId(domain, machine),
+                    environmentProviderId:
+                      environmentProvider === undefined
+                        ? unset
+                        : await resolveEnvironmentProviderId(
+                            domain,
+                            environmentProvider,
+                          ),
                     instructions: input.options.instructions,
                   }),
                 ),

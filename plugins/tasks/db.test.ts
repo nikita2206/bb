@@ -62,7 +62,7 @@ describe("tasks storage", () => {
             "SELECT COUNT(*) AS count FROM schema_version",
           )
           .get()?.count,
-      ).toBe(8);
+      ).toBe(9);
     } finally {
       await harness.dispose();
     }
@@ -72,7 +72,7 @@ describe("tasks storage", () => {
     const { db, harness } = setup();
     try {
       db.exec(`
-        DELETE FROM schema_version WHERE version IN (3, 6);
+        DELETE FROM schema_version WHERE version IN (3, 6, 9);
         DROP TABLE presets;
         CREATE TABLE presets (
           id TEXT PRIMARY KEY,
@@ -102,6 +102,7 @@ describe("tasks storage", () => {
         environmentKind: "project-default",
         baseBranch: null,
         machineId: null,
+        environmentProviderId: null,
         serviceTier: null,
       });
     } finally {
@@ -136,6 +137,56 @@ describe("tasks storage", () => {
           serviceTier: "ultrafast",
         }),
       ).toMatchObject({ serviceTier: "ultrafast" });
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it("keeps a preset's environment and accepts environment providers after rebuilding the kind column", async () => {
+    const { db, harness } = setup();
+    try {
+      db.exec(`
+        DELETE FROM schema_version WHERE version = 9;
+        ALTER TABLE presets DROP COLUMN environment_provider_id;
+        ALTER TABLE presets DROP COLUMN environment_kind;
+        ALTER TABLE presets ADD COLUMN environment_kind TEXT NOT NULL
+          DEFAULT 'project-default'
+          CHECK (environment_kind IN ('project-default', 'new-worktree'));
+        INSERT INTO presets (
+          id, name, provider_id, model_id, reasoning_level, permission_mode,
+          environment_kind, base_branch, machine_id, instructions, builtin,
+          created_at
+        ) VALUES (
+          '01J00000000000000000000004', 'Legacy worktree', 'codex', 'gpt-5',
+          'high', 'auto', 'new-worktree', 'main', 'host_air', '', 0,
+          '2026-07-15T00:00:00.000Z'
+        );
+      `);
+
+      const store = createTasksStore(db);
+
+      expect(store.getPreset("01J00000000000000000000004")).toMatchObject({
+        environmentKind: "new-worktree",
+        baseBranch: "main",
+        machineId: "host_air",
+        environmentProviderId: null,
+      });
+      expect(
+        store.updatePreset("01J00000000000000000000004", {
+          environmentKind: "environment-provider",
+          baseBranch: null,
+          environmentProviderId: "picnic-vm",
+        }),
+      ).toMatchObject({
+        environmentKind: "environment-provider",
+        machineId: "host_air",
+        environmentProviderId: "picnic-vm",
+      });
+      expect(() =>
+        store.updatePreset("01J00000000000000000000004", {
+          environmentKind: "new-worktree",
+        }),
+      ).toThrow(/environmentProviderId/);
     } finally {
       await harness.dispose();
     }
@@ -871,6 +922,7 @@ describe("tasks storage", () => {
         environmentKind: "project-default",
         baseBranch: null,
         machineId: null,
+        environmentProviderId: null,
         instructions: "Work the task.",
       };
       store.createPreset(preset);

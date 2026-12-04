@@ -8,7 +8,11 @@ import type { Preset, PresetPermissionMode } from "../../shared/contract.js";
 import { PRESET_ENVIRONMENT_KINDS } from "../../shared/contract.js";
 import { errorMessage } from "../../shared/errors.js";
 import type { TasksRpc } from "../../shell/data.js";
-import { selectMachines, useTasksQuery } from "../../shell/data.js";
+import {
+  selectEnvironmentProviders,
+  selectMachines,
+  useTasksQuery,
+} from "../../shell/data.js";
 import {
   Dialog,
   DialogContent,
@@ -41,6 +45,7 @@ export const PERMISSION_LABELS: Record<PresetPermissionMode, string> = {
 const ENVIRONMENT_LABELS: Record<EnvironmentKind, string> = {
   "project-default": "Project default",
   "new-worktree": "New worktree",
+  "environment-provider": "Environment provider",
 };
 
 interface MachineOption {
@@ -49,17 +54,24 @@ interface MachineOption {
 }
 
 export function describePresetEnvironment(
-  preset: Pick<Preset, "environmentKind" | "baseBranch" | "machineId">,
+  preset: Pick<
+    Preset,
+    "environmentKind" | "baseBranch" | "machineId" | "environmentProviderId"
+  >,
   machines: readonly MachineOption[],
 ): string {
-  if (preset.environmentKind !== "new-worktree") return "Project default";
-  const branch = preset.baseBranch ?? "default";
+  if (preset.environmentKind === "project-default") return "Project default";
   const machine =
     preset.machineId === null
       ? "default"
       : (machines.find((entry) => entry.id === preset.machineId)?.name ??
         preset.machineId);
-  return `Worktree · ${branch} · ${machine}`;
+  if (preset.environmentKind === "environment-provider") {
+    return preset.machineId === null
+      ? `Provider · ${preset.environmentProviderId}`
+      : `Provider · ${preset.environmentProviderId} · ${machine}`;
+  }
+  return `Worktree · ${preset.baseBranch ?? "default"} · ${machine}`;
 }
 
 const DEFAULT_MACHINE_VALUE = "__default-machine__";
@@ -74,6 +86,7 @@ export interface PresetDraft {
   environmentKind: EnvironmentKind;
   baseBranch: string;
   machineId: string;
+  environmentProviderId: string;
   instructions: string;
 }
 
@@ -87,6 +100,7 @@ const EMPTY_PRESET_DRAFT: PresetDraft = {
   environmentKind: "project-default",
   baseBranch: "",
   machineId: "",
+  environmentProviderId: "",
   instructions: "",
 };
 
@@ -101,6 +115,7 @@ function presetDraft(preset: Preset): PresetDraft {
     environmentKind: preset.environmentKind,
     baseBranch: preset.baseBranch ?? "",
     machineId: preset.machineId ?? "",
+    environmentProviderId: preset.environmentProviderId ?? "",
     instructions: preset.instructions,
   };
 }
@@ -110,9 +125,10 @@ export async function savePresetDraft(
   editing: Preset | null,
   draft: PresetDraft,
 ): Promise<void> {
-  const worktree = draft.environmentKind === "new-worktree";
+  const kind = draft.environmentKind;
   const baseBranch = draft.baseBranch.trim();
   const machineId = draft.machineId.trim();
+  const environmentProviderId = draft.environmentProviderId.trim();
   const fields = {
     name: draft.name.trim(),
     providerId: draft.providerId.trim(),
@@ -121,8 +137,14 @@ export async function savePresetDraft(
     serviceTier: draft.serviceTier ?? null,
     permissionMode: draft.permissionMode,
     environmentKind: draft.environmentKind,
-    baseBranch: worktree && baseBranch !== "" ? baseBranch : null,
-    machineId: worktree && machineId !== "" ? machineId : null,
+    baseBranch:
+      kind === "new-worktree" && baseBranch !== "" ? baseBranch : null,
+    machineId:
+      kind !== "project-default" && machineId !== "" ? machineId : null,
+    environmentProviderId:
+      kind === "environment-provider" && environmentProviderId !== ""
+        ? environmentProviderId
+        : null,
     instructions: draft.instructions,
   };
   if (editing) {
@@ -153,11 +175,27 @@ export function PresetDialog({
 
   const machinesQuery = useTasksQuery("listMachines", {}, selectMachines);
   const machines = machinesQuery.data;
+  const providersQuery = useTasksQuery(
+    "listEnvironmentProviders",
+    {},
+    selectEnvironmentProviders,
+  );
+  const providers = providersQuery.data;
+  const selectedProvider = providers?.find(
+    (provider) => provider.id === draft.environmentProviderId,
+  );
+  const showMachine =
+    draft.environmentKind === "new-worktree" ||
+    (draft.environmentKind === "environment-provider" &&
+      selectedProvider !== undefined &&
+      selectedProvider.machineProviderId === null);
 
   const canSubmit =
     draft.name.trim() !== "" &&
     draft.providerId.trim() !== "" &&
     draft.modelId.trim() !== "" &&
+    (draft.environmentKind !== "environment-provider" ||
+      draft.environmentProviderId !== "") &&
     !submitting;
   const pickerValue: ExperimentalProviderModelPickerValue = {
     providerId: draft.providerId,
@@ -168,9 +206,40 @@ export function PresetDialog({
       : { serviceTier: draft.serviceTier }),
   };
   const pickerRouting =
-    draft.environmentKind === "new-worktree" && draft.machineId.trim() !== ""
+    showMachine && draft.machineId.trim() !== ""
       ? ({ kind: "host", hostId: draft.machineId.trim() } as const)
       : undefined;
+
+  const machineField = (
+    <Field label="Machine">
+      <Select
+        value={draft.machineId === "" ? DEFAULT_MACHINE_VALUE : draft.machineId}
+        onValueChange={(value) =>
+          set("machineId", value === DEFAULT_MACHINE_VALUE ? "" : value)
+        }
+      >
+        <SelectTrigger aria-label="Machine" className="h-8">
+          <SelectValue
+            placeholder={machines === undefined ? "Loading…" : "Machine"}
+          />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={DEFAULT_MACHINE_VALUE}>Default machine</SelectItem>
+          {(machines ?? []).map((machine) => (
+            <SelectItem key={machine.id} value={machine.id}>
+              {machine.name}
+            </SelectItem>
+          ))}
+          {draft.machineId !== "" &&
+          !(machines ?? []).some(
+            (machine) => machine.id === draft.machineId,
+          ) ? (
+            <SelectItem value={draft.machineId}>{draft.machineId}</SelectItem>
+          ) : null}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -232,9 +301,9 @@ export function PresetDialog({
                 setDraft((current) => ({
                   ...current,
                   environmentKind: kind,
-                  ...(kind === "new-worktree"
-                    ? {}
-                    : { baseBranch: "", machineId: "" }),
+                  baseBranch: "",
+                  machineId: "",
+                  environmentProviderId: "",
                 }));
               }}
             >
@@ -261,47 +330,53 @@ export function PresetDialog({
                   className="h-8"
                 />
               </Field>
-              <Field label="Machine">
+              {machineField}
+            </div>
+          ) : null}
+          {draft.environmentKind === "environment-provider" ? (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Environment provider">
                 <Select
-                  value={
-                    draft.machineId === ""
-                      ? DEFAULT_MACHINE_VALUE
-                      : draft.machineId
-                  }
-                  onValueChange={(value) =>
-                    set(
-                      "machineId",
-                      value === DEFAULT_MACHINE_VALUE ? "" : value,
-                    )
-                  }
+                  value={draft.environmentProviderId}
+                  onValueChange={(value) => {
+                    const provider = providers?.find(
+                      (entry) => entry.id === value,
+                    );
+                    setDraft((current) => ({
+                      ...current,
+                      environmentProviderId: value,
+                      ...(provider?.machineProviderId == null
+                        ? {}
+                        : { machineId: "" }),
+                    }));
+                  }}
                 >
-                  <SelectTrigger aria-label="Machine" className="h-8">
+                  <SelectTrigger
+                    aria-label="Environment provider"
+                    className="h-8"
+                  >
                     <SelectValue
                       placeholder={
-                        machines === undefined ? "Loading…" : "Machine"
+                        providers === undefined ? "Loading…" : "Provider"
                       }
                     />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={DEFAULT_MACHINE_VALUE}>
-                      Default machine
-                    </SelectItem>
-                    {(machines ?? []).map((machine) => (
-                      <SelectItem key={machine.id} value={machine.id}>
-                        {machine.name}
+                    {(providers ?? []).map((provider) => (
+                      <SelectItem key={provider.id} value={provider.id}>
+                        {provider.displayName}
                       </SelectItem>
                     ))}
-                    {draft.machineId !== "" &&
-                    !(machines ?? []).some(
-                      (machine) => machine.id === draft.machineId,
-                    ) ? (
-                      <SelectItem value={draft.machineId}>
-                        {draft.machineId}
+                    {draft.environmentProviderId !== "" &&
+                    selectedProvider === undefined ? (
+                      <SelectItem value={draft.environmentProviderId}>
+                        {draft.environmentProviderId}
                       </SelectItem>
                     ) : null}
                   </SelectContent>
                 </Select>
               </Field>
+              {showMachine ? machineField : null}
             </div>
           ) : null}
           <Field label="Instructions">

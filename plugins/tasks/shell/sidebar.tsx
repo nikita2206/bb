@@ -30,6 +30,12 @@ interface SidebarRowProps {
   title?: string;
 }
 
+function presetTargetLabel(preset: Preset): string {
+  return preset.environmentKind === "new-worktree"
+    ? "Spawns a new worktree"
+    : `Starts in environment provider ${preset.environmentProviderId}`;
+}
+
 function SidebarRow({ active, onClick, children, title }: SidebarRowProps) {
   return (
     <button
@@ -312,19 +318,26 @@ export function TasksSidebar({
                       <span className="min-w-0 flex-1 truncate">
                         {preset.name}
                       </span>
-                      {preset.environmentKind === "new-worktree" ? (
+                      {preset.environmentKind !== "project-default" ? (
                         <TooltipProvider delayDuration={300}>
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <span
-                                aria-label="Spawns a new worktree"
+                                aria-label={presetTargetLabel(preset)}
                                 className="flex shrink-0 text-muted-foreground/70"
                               >
-                                <Icon name="GitBranch" className="size-3" />
+                                <Icon
+                                  name={
+                                    preset.environmentKind === "new-worktree"
+                                      ? "GitBranch"
+                                      : "ComputerCloud"
+                                  }
+                                  className="size-3"
+                                />
                               </span>
                             </TooltipTrigger>
                             <TooltipContent side="left">
-                              Spawns a new worktree
+                              {presetTargetLabel(preset)}
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>

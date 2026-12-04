@@ -921,6 +921,7 @@ function presetRow(overrides: Record<string, unknown> = {}) {
     environmentKind: "new-worktree",
     baseBranch: "main",
     machineId: "mach_1",
+    environmentProviderId: null,
     instructions: "",
     builtin: false,
     createdAt: "2026-07-15T00:00:00.000Z",
@@ -951,6 +952,27 @@ describe("describePresetEnvironment", () => {
         MACHINES,
       ),
     ).toBe("Project default");
+    expect(
+      describePresetEnvironment(
+        presetRow({
+          environmentKind: "environment-provider",
+          baseBranch: null,
+          machineId: null,
+          environmentProviderId: "picnic-vm",
+        }) as never,
+        MACHINES,
+      ),
+    ).toBe("Provider · picnic-vm");
+    expect(
+      describePresetEnvironment(
+        presetRow({
+          environmentKind: "environment-provider",
+          baseBranch: null,
+          environmentProviderId: "project-checkout",
+        }) as never,
+        MACHINES,
+      ),
+    ).toBe("Provider · project-checkout · Sawyer Air");
   });
 });
 
@@ -965,6 +987,7 @@ describe("savePresetDraft", () => {
     environmentKind: "new-worktree",
     baseBranch: " main ",
     machineId: "mach_1",
+    environmentProviderId: "",
     instructions: "",
   } as const;
 
@@ -1019,6 +1042,21 @@ describe("savePresetDraft", () => {
       machineId: null,
     });
   });
+
+  it("sends the provider and machine but no base branch for a provider kind", async () => {
+    const { calls, rpc } = captureRpc();
+    await savePresetDraft(rpc, null, {
+      ...draft,
+      environmentKind: "environment-provider",
+      environmentProviderId: " project-checkout ",
+    });
+    expect(calls[0]!.input).toMatchObject({
+      environmentKind: "environment-provider",
+      environmentProviderId: "project-checkout",
+      baseBranch: null,
+      machineId: "mach_1",
+    });
+  });
 });
 
 describe("PresetDialog environment section", () => {
@@ -1038,6 +1076,20 @@ describe("PresetDialog environment section", () => {
           listTasks: () => ({ tasks: [] }),
           listLabels: () => ({ labels: [] }),
           listMachines: () => ({ machines: MACHINES }),
+          listEnvironmentProviders: () => ({
+            providers: [
+              {
+                id: "picnic-vm",
+                displayName: "Picnic VM",
+                machineProviderId: "picnic-vm",
+              },
+              {
+                id: "project-checkout",
+                displayName: "Project checkout",
+                machineProviderId: null,
+              },
+            ],
+          }),
           ...rpcOverrides,
         },
       },
@@ -1088,6 +1140,29 @@ describe("PresetDialog environment section", () => {
       slot.getByRole("button", { name: "Edit preset Default env" }),
     );
     await slot.findByLabelText("Execution environment");
+    expect(slot.queryByLabelText("Base branch")).toBeNull();
+    expect(slot.queryByLabelText("Machine")).toBeNull();
+  });
+
+  it("hydrates a provider preset and hides the machine when the provider starts its own", async () => {
+    const slot = renderManagePresets([
+      presetRow({
+        name: "VM env",
+        environmentKind: "environment-provider",
+        baseBranch: null,
+        machineId: null,
+        environmentProviderId: "picnic-vm",
+      }),
+    ]);
+    fireEvent.mouseDown(await slot.findByRole("tab", { name: "Presets" }));
+    await slot.findByText("Provider · picnic-vm");
+    fireEvent.click(slot.getByRole("button", { name: "Edit preset VM env" }));
+    await slot.findByLabelText("Environment provider");
+    await waitFor(() =>
+      expect(slot.getByLabelText("Environment provider").textContent).toBe(
+        "Picnic VM",
+      ),
+    );
     expect(slot.queryByLabelText("Base branch")).toBeNull();
     expect(slot.queryByLabelText("Machine")).toBeNull();
   });

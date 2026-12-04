@@ -162,6 +162,7 @@ interface PresetRow {
   environment_kind: PresetEnvironmentKind;
   base_branch: string | null;
   machine_id: string | null;
+  environment_provider_id: string | null;
   instructions: string;
   builtin: number;
   created_at: string;
@@ -439,6 +440,7 @@ function presetFromRow(row: PresetRow): Preset {
     environmentKind: row.environment_kind,
     baseBranch: row.base_branch,
     machineId: row.machine_id,
+    environmentProviderId: row.environment_provider_id,
     instructions: row.instructions,
     builtin: row.builtin === 1,
     createdAt: row.created_at,
@@ -449,11 +451,14 @@ function validatePresetEnvironment(input: {
   environmentKind: PresetEnvironmentKind;
   baseBranch: string | null;
   machineId: string | null;
+  environmentProviderId: string | null;
 }): {
   environmentKind: PresetEnvironmentKind;
   baseBranch: string | null;
   machineId: string | null;
+  environmentProviderId: string | null;
 } {
+  const kind = input.environmentKind;
   const baseBranch =
     input.baseBranch === null
       ? null
@@ -462,15 +467,32 @@ function validatePresetEnvironment(input: {
     input.machineId === null
       ? null
       : requireNonEmpty(input.machineId, "Preset machineId");
-  if (
-    input.environmentKind === "project-default" &&
-    (baseBranch !== null || machineId !== null)
-  ) {
+  const environmentProviderId =
+    input.environmentProviderId === null
+      ? null
+      : requireNonEmpty(
+          input.environmentProviderId,
+          "Preset environmentProviderId",
+        );
+  if (baseBranch !== null && kind !== "new-worktree") {
+    throw new Error("Preset baseBranch requires environmentKind new-worktree");
+  }
+  if (machineId !== null && kind === "project-default") {
     throw new Error(
-      "Preset baseBranch and machineId require environmentKind new-worktree",
+      "Preset machineId requires environmentKind new-worktree or environment-provider",
     );
   }
-  return { environmentKind: input.environmentKind, baseBranch, machineId };
+  if ((environmentProviderId !== null) !== (kind === "environment-provider")) {
+    throw new Error(
+      "Preset environmentProviderId is required for, and only allowed with, environmentKind environment-provider",
+    );
+  }
+  return {
+    environmentKind: kind,
+    baseBranch,
+    machineId,
+    environmentProviderId,
+  };
 }
 
 export function escapeLike(value: string): string {
@@ -1835,6 +1857,7 @@ export function createTasksStore(db: PluginDatabase) {
         PresetEnvironmentKind,
         string | null,
         string | null,
+        string | null,
         string,
         number,
         string,
@@ -1844,9 +1867,9 @@ export function createTasksStore(db: PluginDatabase) {
       INSERT INTO presets (
         id, name, provider_id, model_id, reasoning_level, service_tier,
         permission_mode,
-        environment_kind, base_branch, machine_id, instructions, builtin,
-        created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        environment_kind, base_branch, machine_id, environment_provider_id,
+        instructions, builtin, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
     ).run(
       id,
@@ -1859,6 +1882,7 @@ export function createTasksStore(db: PluginDatabase) {
       environment.environmentKind,
       environment.baseBranch,
       environment.machineId,
+      environment.environmentProviderId,
       input.instructions,
       input.builtin ? 1 : 0,
       nowIso(),
@@ -1883,6 +1907,10 @@ export function createTasksStore(db: PluginDatabase) {
         input.baseBranch === undefined ? current.baseBranch : input.baseBranch,
       machineId:
         input.machineId === undefined ? current.machineId : input.machineId,
+      environmentProviderId:
+        input.environmentProviderId === undefined
+          ? current.environmentProviderId
+          : input.environmentProviderId,
     });
     db.prepare<
       [
@@ -1895,6 +1923,7 @@ export function createTasksStore(db: PluginDatabase) {
         PresetEnvironmentKind,
         string | null,
         string | null,
+        string | null,
         string,
         number,
         string,
@@ -1904,7 +1933,7 @@ export function createTasksStore(db: PluginDatabase) {
       UPDATE presets SET
         name = ?, provider_id = ?, model_id = ?, reasoning_level = ?,
         service_tier = ?, permission_mode = ?, environment_kind = ?, base_branch = ?,
-        machine_id = ?, instructions = ?, builtin = ?
+        machine_id = ?, environment_provider_id = ?, instructions = ?, builtin = ?
       WHERE id = ?
     `,
     ).run(
@@ -1927,6 +1956,7 @@ export function createTasksStore(db: PluginDatabase) {
       environment.environmentKind,
       environment.baseBranch,
       environment.machineId,
+      environment.environmentProviderId,
       input.instructions ?? current.instructions,
       (input.builtin ?? current.builtin) ? 1 : 0,
       id,

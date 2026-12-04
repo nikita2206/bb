@@ -1151,7 +1151,7 @@ describe("bb tasks CLI", () => {
     ]);
     expect(invalidEnvironment.exitCode).toBe(1);
     expect(invalidEnvironment.stderr).toContain(
-      "invalid value 'branch' for --environment. Expected one of: project-default, worktree",
+      "invalid value 'branch' for --environment. Expected one of: project-default, worktree, provider",
     );
     await expect(
       harness.runCli([...required, "--base-branch", "main"]),
@@ -1163,7 +1163,94 @@ describe("bb tasks CLI", () => {
       harness.runCli([...required, "--machine", "missing"]),
     ).resolves.toMatchObject({
       exitCode: 1,
-      stderr: "--machine requires --environment worktree\n",
+      stderr:
+        "--machine requires --environment worktree or --environment provider\n",
+    });
+    await expect(
+      harness.runCli([...required, "--environment-provider", "picnic-vm"]),
+    ).resolves.toMatchObject({
+      exitCode: 1,
+      stderr: "--environment-provider requires --environment provider\n",
+    });
+    await expect(
+      harness.runCli([...required, "--environment", "provider"]),
+    ).resolves.toMatchObject({
+      exitCode: 1,
+      stderr: "--environment provider requires --environment-provider <id>\n",
+    });
+
+    await harness.dispose();
+  });
+
+  it("saves environment provider presets and clears targets when switching kinds", async () => {
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "tasks",
+      sdk: {
+        environments: {
+          listProviders: async () =>
+            [
+              {
+                id: "picnic-vm",
+                displayName: "Picnic VM",
+                machineProviderId: "picnic-vm",
+              },
+            ] as never,
+        },
+      },
+    });
+    await plugin(bb);
+    const create = (provider: string) =>
+      harness.runCli([
+        "preset",
+        "create",
+        "--name",
+        "VM worker",
+        "--provider",
+        "codex",
+        "--model",
+        "gpt-5.6-sol",
+        "--reasoning",
+        "high",
+        "--permission",
+        "full",
+        "--environment",
+        "provider",
+        "--environment-provider",
+        provider,
+        "--json",
+      ]);
+
+    await expect(create("picnic-mv")).resolves.toMatchObject({
+      exitCode: 1,
+      stderr:
+        "environment provider not found: picnic-mv (available: picnic-vm)\n",
+    });
+    const created = JSON.parse(stdout(await create("picnic-vm"))).preset;
+    expect(created).toMatchObject({
+      environmentKind: "environment-provider",
+      environmentProviderId: "picnic-vm",
+      machineId: null,
+    });
+    expect(
+      stdout(await harness.runCli(["preset", "show", "VM worker"])),
+    ).toContain("Environment   provider:picnic-vm");
+
+    const switched = JSON.parse(
+      stdout(
+        await harness.runCli([
+          "preset",
+          "update",
+          "VM worker",
+          "--environment",
+          "worktree",
+          "--json",
+        ]),
+      ),
+    ).preset;
+    expect(switched).toMatchObject({
+      environmentKind: "new-worktree",
+      environmentProviderId: null,
+      baseBranch: null,
     });
 
     await harness.dispose();

@@ -18,9 +18,13 @@ import {
 function createTestPreset(
   store: ReturnType<typeof createStore>,
   overrides: Partial<{
-    environmentKind: "project-default" | "new-worktree";
+    environmentKind:
+      | "project-default"
+      | "new-worktree"
+      | "environment-provider";
     baseBranch: string | null;
     machineId: string | null;
+    environmentProviderId: string | null;
   }> = {},
 ) {
   return store.tasks.createPreset({
@@ -33,6 +37,7 @@ function createTestPreset(
     environmentKind: overrides.environmentKind ?? "project-default",
     baseBranch: overrides.baseBranch ?? null,
     machineId: overrides.machineId ?? null,
+    environmentProviderId: overrides.environmentProviderId ?? null,
     instructions: "",
     builtin: false,
   });
@@ -365,6 +370,145 @@ describe("task delegation", () => {
     });
 
     await harness.dispose();
+  });
+
+  describe("environment provider presets", () => {
+    const composedVm = {
+      id: "picnic-vm",
+      displayName: "Picnic VM",
+      environmentProviderId: "picnic-vm-workspace",
+      machineProviderId: "picnic-vm",
+      inputs: null,
+      acceptsEmptyInputs: true,
+      machineInputs: null,
+      machineAcceptsEmptyInputs: true,
+    };
+    const checkout = {
+      id: "project-checkout",
+      displayName: "Project checkout",
+      machineProviderId: null,
+      inputs: { type: "object", properties: {} },
+      acceptsEmptyInputs: true,
+    };
+    const needsInputs = {
+      id: "custom-box",
+      displayName: "Custom box",
+      machineProviderId: null,
+      inputs: { type: "object", required: ["size"] },
+      acceptsEmptyInputs: false,
+    };
+
+    async function dispatchWith(preset: {
+      environmentProviderId: string;
+      machineId?: string;
+    }) {
+      const { bb, harness } = createFakePluginHost({
+        pluginId: "tasks",
+        sdk: {
+          environments: {
+            listProviders: async () =>
+              [composedVm, checkout, needsInputs] as never,
+          },
+          system: {
+            config: async () => ({ primaryHostId: "host_primary" }),
+          },
+          threads: {
+            spawn: async () => ({ id: "thr_provider" }),
+          },
+        },
+      });
+      const store = createStore(bb);
+      const project = store.tasks.createProject({
+        name: "Provider delegation",
+        prefix: "ENV",
+        color: "blue",
+        linkedBbProjectId: "proj_demo",
+      });
+      const task = store.tasks.createTask({
+        projectId: project.id,
+        title: "Run in a provider",
+      });
+      registerDelegation(bb, store);
+      const created = createTestPreset(store, {
+        environmentKind: "environment-provider",
+        ...preset,
+      });
+      const result = harness
+        .callRpc("delegate", { taskId: task.id, presetId: created.id })
+        .finally(() => harness.dispose());
+      return { harness, result };
+    }
+
+    it("lets a provider that starts its own machine create one", async () => {
+      const { harness, result } = await dispatchWith({
+        environmentProviderId: "picnic-vm",
+      });
+      await result;
+
+      expect(harness.sdk.callsTo("environments.listProviders")).toEqual([
+        [{ projectId: "proj_demo" }],
+      ]);
+      expect(harness.sdk.callsTo("threads.spawn")).toEqual([
+        [
+          expect.objectContaining({
+            environment: {
+              type: "provider",
+              environmentProviderId: "picnic-vm",
+              inputs: null,
+            },
+          }),
+        ],
+      ]);
+    });
+
+    it("runs any other provider on the default machine with empty inputs", async () => {
+      const { harness, result } = await dispatchWith({
+        environmentProviderId: "project-checkout",
+      });
+      await result;
+
+      expect(harness.sdk.callsTo("threads.spawn")).toEqual([
+        [
+          expect.objectContaining({
+            environment: {
+              type: "provider",
+              environmentProviderId: "project-checkout",
+              machine: { type: "existing", hostId: "host_primary" },
+              inputs: {},
+            },
+          }),
+        ],
+      ]);
+    });
+
+    it.each([
+      {
+        preset: { environmentProviderId: "missing" },
+        message:
+          'Environment provider "missing" is not available for this project (available: picnic-vm, project-checkout, custom-box)',
+      },
+      {
+        preset: { environmentProviderId: "custom-box" },
+        message:
+          'Environment provider "custom-box" needs inputs, which a preset cannot set',
+      },
+      {
+        preset: { environmentProviderId: "picnic-vm", machineId: "host_x" },
+        message:
+          'Environment provider "picnic-vm" starts a new machine for each thread; remove the preset\'s machine',
+      },
+    ])(
+      "refuses $preset.environmentProviderId it cannot start",
+      async ({ preset, message }) => {
+        const { harness, result } = await dispatchWith(preset);
+
+        await expect(result).rejects.toMatchObject({
+          code: "handler_error",
+          message,
+        });
+        expect(harness.sdk.callsTo("threads.spawn")).toEqual([]);
+      },
+    );
   });
 
   it("self-attaches an existing thread through taskThreadsAttach", async () => {

@@ -188,22 +188,104 @@ type SpawnEnvironment = Parameters<
   BbPluginApi["sdk"]["threads"]["spawn"]
 >[0]["environment"];
 
+function presetProviderInputs(
+  schema: unknown,
+  acceptsEmpty: boolean | undefined,
+  what: string,
+): Record<string, never> | null {
+  if (schema === null || schema === undefined) return null;
+  if (acceptsEmpty) return {};
+  throw new DelegationError(
+    "spawn_target_invalid",
+    `${what} needs inputs, which a preset cannot set`,
+  );
+}
+
+async function defaultHostId(bb: BbPluginApi, purpose: string) {
+  const hostId = (await bb.sdk.system.config()).primaryHostId;
+  if (hostId === null) {
+    throw new DelegationError(
+      "spawn_target_invalid",
+      `Could not ${purpose} because BB has no default machine`,
+    );
+  }
+  return hostId;
+}
+
 async function presetSpawnEnvironment(
   bb: BbPluginApi,
   preset: Preset,
+  projectId: string,
 ): Promise<SpawnEnvironment> {
   if (preset.environmentKind === "project-default") {
     return { type: "project-default" };
   }
 
-  const hostId =
-    preset.machineId ?? (await bb.sdk.system.config()).primaryHostId;
-  if (hostId === null) {
-    throw new DelegationError(
-      "spawn_target_invalid",
-      "Could not create a worktree because BB has no default machine",
+  if (preset.environmentKind === "environment-provider") {
+    const providerId = preset.environmentProviderId;
+    if (providerId === null) {
+      throw new DelegationError(
+        "spawn_target_invalid",
+        `Preset "${preset.name}" names no environment provider`,
+      );
+    }
+    const providers = await bb.sdk.environments.listProviders({ projectId });
+    const provider = providers.find((entry) => entry.id === providerId);
+    if (provider === undefined) {
+      const available = providers.map((entry) => entry.id).join(", ");
+      throw new DelegationError(
+        "spawn_target_invalid",
+        `Environment provider "${providerId}" is not available for this project${available ? ` (available: ${available})` : ""}`,
+      );
+    }
+    const what = `Environment provider "${providerId}"`;
+    const inputs = presetProviderInputs(
+      provider.inputs,
+      provider.acceptsEmptyInputs,
+      what,
     );
+    if (provider.machineProviderId !== null) {
+      if (preset.machineId !== null) {
+        throw new DelegationError(
+          "spawn_target_invalid",
+          `${what} starts a new machine for each thread; remove the preset's machine`,
+        );
+      }
+      const machineInputs = presetProviderInputs(
+        provider.machineInputs,
+        provider.machineAcceptsEmptyInputs,
+        `Machine provider "${provider.machineProviderId}"`,
+      );
+      return {
+        type: "provider",
+        environmentProviderId: provider.id,
+        ...(machineInputs === null
+          ? {}
+          : {
+              machine: {
+                type: "new",
+                machineProviderId: provider.machineProviderId,
+                inputs: machineInputs,
+              },
+            }),
+        inputs,
+      };
+    }
+    return {
+      type: "provider",
+      environmentProviderId: provider.id,
+      machine: {
+        type: "existing",
+        hostId:
+          preset.machineId ??
+          (await defaultHostId(bb, `start ${what.toLowerCase()}`)),
+      },
+      inputs,
+    };
   }
+
+  const hostId =
+    preset.machineId ?? (await defaultHostId(bb, "create a worktree"));
   return {
     type: "host",
     hostId,
@@ -228,14 +310,20 @@ const SPAWN_TARGET_ERROR_CODES = new Set([
 
 function mapSpawnTargetError(error: unknown, preset: Preset): never {
   if (
-    preset.environmentKind === "new-worktree" &&
+    preset.environmentKind !== "project-default" &&
     error instanceof experimental_BbHttpError &&
     error.code !== null &&
     SPAWN_TARGET_ERROR_CODES.has(error.code)
   ) {
     const machine = preset.machineId ?? "the default machine";
-    const branch = preset.baseBranch ?? "the default branch";
     const detail = error.message.replace(/^HTTP \d+:\s*/u, "");
+    if (preset.environmentKind === "environment-provider") {
+      throw new DelegationError(
+        "spawn_target_invalid",
+        `Could not start environment provider "${preset.environmentProviderId}": ${detail}`,
+      );
+    }
+    const branch = preset.baseBranch ?? "the default branch";
     throw new DelegationError(
       "spawn_target_invalid",
       `Could not create a worktree on ${machine} from ${branch}: ${detail}`,
@@ -311,7 +399,11 @@ export function handlers(
         extraInstructions: input.extraInstructions,
       });
 
-      const environment = await presetSpawnEnvironment(bb, preset);
+      const environment = await presetSpawnEnvironment(
+        bb,
+        preset,
+        linkedBbProjectId,
+      );
       const thread = await bb.sdk.threads
         .spawn({
           projectId: linkedBbProjectId,

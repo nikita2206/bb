@@ -50,6 +50,7 @@ export const TASK_THREAD_LIVE_STATUSES = [
 export const PRESET_ENVIRONMENT_KINDS = [
   "project-default",
   "new-worktree",
+  "environment-provider",
 ] as const;
 
 export const ULID_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -236,6 +237,7 @@ const presetSchema = z
     environmentKind: presetEnvironmentKindSchema,
     baseBranch: nullablePresetTargetSchema,
     machineId: nullablePresetTargetSchema,
+    environmentProviderId: nullablePresetTargetSchema,
     instructions: z.string(),
     builtin: z.boolean(),
     createdAt: z.string(),
@@ -352,6 +354,49 @@ const updateLabelInputSchema = z
     message: "at least one label field must be updated",
   });
 
+function checkPresetEnvironment(
+  input: {
+    environmentKind?: (typeof PRESET_ENVIRONMENT_KINDS)[number];
+    baseBranch?: string | null;
+    machineId?: string | null;
+    environmentProviderId?: string | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const kind = input.environmentKind;
+  if (kind === undefined) return;
+  const given = (value: string | null | undefined) =>
+    value !== undefined && value !== null;
+  if (kind !== "new-worktree" && given(input.baseBranch)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["baseBranch"],
+      message: "requires environmentKind new-worktree",
+    });
+  }
+  if (kind === "project-default" && given(input.machineId)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["machineId"],
+      message: "requires environmentKind new-worktree or environment-provider",
+    });
+  }
+  if (kind !== "environment-provider" && given(input.environmentProviderId)) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["environmentProviderId"],
+      message: "requires environmentKind environment-provider",
+    });
+  }
+  if (kind === "environment-provider" && input.environmentProviderId === null) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["environmentProviderId"],
+      message: "is required for environmentKind environment-provider",
+    });
+  }
+}
+
 const updatePresetInputSchema = z
   .object({
     presetId: idSchema,
@@ -364,6 +409,7 @@ const updatePresetInputSchema = z
     environmentKind: presetEnvironmentKindSchema.optional(),
     baseBranch: nullablePresetTargetSchema.optional(),
     machineId: nullablePresetTargetSchema.optional(),
+    environmentProviderId: nullablePresetTargetSchema.optional(),
     instructions: z.string().optional(),
   })
   .strict()
@@ -378,33 +424,11 @@ const updatePresetInputSchema = z
       input.environmentKind !== undefined ||
       input.baseBranch !== undefined ||
       input.machineId !== undefined ||
+      input.environmentProviderId !== undefined ||
       input.instructions !== undefined,
     { message: "at least one preset field must be updated" },
   )
-  .superRefine((input, ctx) => {
-    if (
-      input.environmentKind === "project-default" &&
-      input.baseBranch !== undefined &&
-      input.baseBranch !== null
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["baseBranch"],
-        message: "requires environmentKind new-worktree",
-      });
-    }
-    if (
-      input.environmentKind === "project-default" &&
-      input.machineId !== undefined &&
-      input.machineId !== null
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["machineId"],
-        message: "requires environmentKind new-worktree",
-      });
-    }
-  });
+  .superRefine(checkPresetEnvironment);
 
 const taskFilterSchema = z
   .object({
@@ -694,31 +718,11 @@ export const tasksRpcContract = defineRpcContract({
         environmentKind: presetEnvironmentKindSchema.default("project-default"),
         baseBranch: nullablePresetTargetSchema.default(null),
         machineId: nullablePresetTargetSchema.default(null),
+        environmentProviderId: nullablePresetTargetSchema.default(null),
         instructions: z.string().default(""),
       })
       .strict()
-      .superRefine((input, ctx) => {
-        if (
-          input.environmentKind === "project-default" &&
-          input.baseBranch !== null
-        ) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["baseBranch"],
-            message: "requires environmentKind new-worktree",
-          });
-        }
-        if (
-          input.environmentKind === "project-default" &&
-          input.machineId !== null
-        ) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["machineId"],
-            message: "requires environmentKind new-worktree",
-          });
-        }
-      }),
+      .superRefine(checkPresetEnvironment),
     output: z.object({ preset: presetSchema }).strict(),
   },
   updatePreset: {
@@ -740,6 +744,22 @@ export const tasksRpcContract = defineRpcContract({
       .object({
         machines: z.array(
           z.object({ id: z.string(), name: z.string() }).strict(),
+        ),
+      })
+      .strict(),
+  },
+  listEnvironmentProviders: {
+    input: z.object({}).strict(),
+    output: z
+      .object({
+        providers: z.array(
+          z
+            .object({
+              id: z.string(),
+              displayName: z.string(),
+              machineProviderId: z.string().nullable(),
+            })
+            .strict(),
         ),
       })
       .strict(),

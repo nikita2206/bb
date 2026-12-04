@@ -1437,6 +1437,7 @@ describe("Tasks RPC domain API", () => {
       environmentKind: "project-default",
       baseBranch: null,
       machineId: null,
+      environmentProviderId: null,
       instructions: "",
       builtin: true,
     });

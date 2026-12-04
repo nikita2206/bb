@@ -1087,6 +1087,16 @@ export function registerHandlers(
         })),
       };
     },
+    async listEnvironmentProviders() {
+      const providers = await bb.sdk.environments.listProviders();
+      return {
+        providers: providers.map((provider) => ({
+          id: provider.id,
+          displayName: provider.displayName,
+          machineProviderId: provider.machineProviderId,
+        })),
+      };
+    },
     async searchThreads(input) {
       const query = input.query.trim();
       const limit = Math.min(input.limit ?? MAX_THREAD_SEARCH_RESULTS, 10);

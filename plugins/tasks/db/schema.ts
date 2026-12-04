@@ -242,6 +242,17 @@ const MIGRATIONS = [
     ALTER TABLE presets DROP COLUMN service_tier;
     ALTER TABLE presets RENAME COLUMN service_tier_open TO service_tier;
   `,
+  `
+    -- environment_kind's CHECK lists the allowed kinds; SQLite cannot alter a
+    -- CHECK, so the column is rebuilt to allow 'environment-provider'.
+    ALTER TABLE presets
+      ADD COLUMN environment_kind_next TEXT NOT NULL DEFAULT 'project-default'
+      CHECK (environment_kind_next IN ('project-default', 'new-worktree', 'environment-provider'));
+    UPDATE presets SET environment_kind_next = environment_kind;
+    ALTER TABLE presets DROP COLUMN environment_kind;
+    ALTER TABLE presets RENAME COLUMN environment_kind_next TO environment_kind;
+    ALTER TABLE presets ADD COLUMN environment_provider_id TEXT;
+  `,
 ] as const;
 
 export function initializeTasksSchema(db: PluginDatabase): void {

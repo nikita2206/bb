@@ -94,6 +94,9 @@ export const selectPresets = (result: TasksResult<"listPresets">) =>
   result.presets;
 export const selectMachines = (result: TasksResult<"listMachines">) =>
   result.machines;
+export const selectEnvironmentProviders = (
+  result: TasksResult<"listEnvironmentProviders">,
+) => result.providers;
 export const selectBbProjects = (result: TasksResult<"listBbProjects">) =>
   result.bbProjects;
 const selectFolders = (result: TasksResult<"listFolders">) => result.folders;
