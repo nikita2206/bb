@@ -36,6 +36,11 @@ PACKAGE_DOWNLOAD_TIMEOUT_SECONDS=300
 PACKAGE_DOWNLOAD_RETRIES=3
 DAEMON_WAIT_ATTEMPTS=60
 WAIT_PROGRESS_EVERY_ATTEMPTS=5
+# The bootstrap command runs this installer under umask 077 to keep its files
+# private. A daemon started here without systemd or launchd would inherit it,
+# and so would every agent, git checkout and file it creates: containers that
+# run as another user then cannot read bind-mounted files. Services get 022.
+DAEMON_UMASK_EXEC='umask 022 && exec "$@"'
 
 use_color=no
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -271,7 +276,7 @@ run_lifecycle() {
         systemctl "$systemd_scope" start "$service_name"
       fi
     elif ! owned_pid; then
-      BB_APP_NPM_PREFIX="$data_dir/npm" BB_DATA_DIR="$data_dir" nohup "$data_dir/npm/bin/bb-app" host-daemon --auto-update --supervise --host-daemon-port "$host_daemon_port" --server-url "$server_url" >"$data_dir/install-daemon.log" 2>&1 &
+      BB_APP_NPM_PREFIX="$data_dir/npm" BB_DATA_DIR="$data_dir" nohup sh -c "$DAEMON_UMASK_EXEC" bb-host-daemon "$data_dir/npm/bin/bb-app" host-daemon --auto-update --supervise --host-daemon-port "$host_daemon_port" --server-url "$server_url" >"$data_dir/install-daemon.log" 2>&1 &
       daemon_pid=$!
       (umask 077 && printf '%s\n' "$daemon_pid" >"$pid_file")
     fi
@@ -954,7 +959,7 @@ if [ "$already_joined" = no ]; then
   active_step "Joining $server_url as $host_id"
   detail "Join progress is logged to $join_log"
   # The daemon passes this prefix back to npm during protocol self-updates.
-  BB_APP_NPM_PREFIX="$bb_app_npm_prefix" BB_DATA_DIR="$data_dir" nohup "$bb_app" host-daemon join \
+  BB_APP_NPM_PREFIX="$bb_app_npm_prefix" BB_DATA_DIR="$data_dir" nohup sh -c "$DAEMON_UMASK_EXEC" bb-host-daemon "$bb_app" host-daemon join \
     --auto-update \
     --host-daemon-port "$host_daemon_port" \
     --host-id "$host_id" \
@@ -1030,7 +1035,7 @@ if [ "${BB_INSTALL_SKIP_SERVICE:-0}" = 1 ]; then
     daemon_log="$data_dir/install-daemon.log"
     active_step "Starting the host daemon"
     detail "Host daemon output is logged to $daemon_log"
-    BB_APP_NPM_PREFIX="$bb_app_npm_prefix" BB_DATA_DIR="$data_dir" nohup "$bb_app" host-daemon \
+    BB_APP_NPM_PREFIX="$bb_app_npm_prefix" BB_DATA_DIR="$data_dir" nohup sh -c "$DAEMON_UMASK_EXEC" bb-host-daemon "$bb_app" host-daemon \
       --auto-update \
       --supervise \
       --host-daemon-port "$host_daemon_port" \
