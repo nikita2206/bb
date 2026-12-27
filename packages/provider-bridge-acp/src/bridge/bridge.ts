@@ -225,6 +225,7 @@ interface AcpPendingTurnInput {
   options: BridgeExecutionOptions;
   source: "turn" | "steer";
   interrupt: boolean;
+  joinedInputs?: AcpPendingTurnInput[];
 }
 
 interface AcpNativeConfigState {
@@ -3517,6 +3518,24 @@ async function pushSteer(
   }
 }
 
+function takeNextQueuedInput(
+  session: AcpThreadSession,
+): AcpPendingTurnInput | undefined {
+  const interrupting = session.queuedInputs
+    .map((queued) => queued.interrupt)
+    .lastIndexOf(true);
+  const taken = session.queuedInputs.splice(0, Math.max(interrupting, 0) + 1);
+  const last = taken.pop();
+  if (last === undefined || taken.length === 0) {
+    return last;
+  }
+  return {
+    ...last,
+    input: [...taken, last].flatMap((queued) => queued.input),
+    joinedInputs: taken,
+  };
+}
+
 async function settleSteersInFlight(session: AcpThreadSession): Promise<void> {
   while (session.steersInFlight.size > 0) {
     await Promise.all(session.steersInFlight);
@@ -3561,6 +3580,9 @@ function acceptTurnInput(
     return;
   }
   pending.accepted = true;
+  for (const joined of pending.joinedInputs ?? []) {
+    acceptTurnInput(session, joined);
+  }
   sendThreadDeltas(session.bbThreadId, [
     { kind: "input.accepted", clientRequestId: pending.clientRequestId },
   ]);
@@ -3571,6 +3593,9 @@ function acceptTurnInput(
 }
 
 function dropTurnInput(pending: AcpPendingTurnInput, reason: string): void {
+  for (const joined of pending.joinedInputs ?? []) {
+    dropTurnInput(joined, reason);
+  }
   const requestId = takeTurnInputRequestId(pending);
   if (requestId !== null) {
     sendError(requestId, -32000, reason);
@@ -3792,7 +3817,7 @@ function runTurn(
       await settleSteersInFlight(session);
 
       if (!session.stopping) {
-        const next = session.queuedInputs.shift();
+        const next = takeNextQueuedInput(session);
         if (next) {
           if (stopReason === "cancelled") {
             emitForSession(session, ACP_PROMPT_INTERRUPTED_METHOD, {

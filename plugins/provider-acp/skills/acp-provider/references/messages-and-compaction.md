@@ -33,6 +33,9 @@ With any other agent, such as Antigravity:
 A steer that changes the model, reasoning level, permission mode, or another
 setting always cancels and resends, because a running prompt can't switch.
 
+Messages already waiting when a person's steer cancels go in the same prompt,
+ahead of it: an agent can lose a prompt that is cancelled as soon as it is sent.
+
 ## Compaction
 
 `bb thread compact` works with OpenCode, Grok Build, and Antigravity. fx answers

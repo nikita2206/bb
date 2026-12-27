@@ -4192,7 +4192,7 @@ describe("acp bridge", () => {
     await stopThread(providerThreadId);
   });
 
-  it("preserves stacked steers across permission CLI rebuilds", async () => {
+  it("sends stacked steers together with the last one's permission mode", async () => {
     const promptLog = join(workspaceDir, "permission-prompts.jsonl");
     const { providerThreadId } = await startThread({
       envVars: { FAKE_ACP_LOAD_SESSION: "1", FAKE_ACP_PROMPT_LOG: promptLog },
@@ -4211,28 +4211,26 @@ describe("acp bridge", () => {
       expectedTurnId: "turn-1",
       clientRequestId: "creq_abcdefghjm",
       input: [{ type: "text", text: "echo-argv first", mentions: [] }],
-      options: executionOptions({ permissionMode: "accept-edits" }),
+      options: executionOptions({ permissionMode: "full" }),
     });
     const second = sendTurnRequest("turn/steer", providerThreadId, {
       expectedTurnId: "turn-1",
       clientRequestId: "creq_abcdefghjn",
       input: [{ type: "text", text: "echo-argv second", mentions: [] }],
-      options: executionOptions({ permissionMode: "full" }),
+      options: executionOptions({ permissionMode: "accept-edits" }),
     });
     expect((await waitForResponse(first)).error).toBeUndefined();
     expect((await waitForResponse(second)).error).toBeUndefined();
     await waitFor(
       () =>
-        notifications("session/replaced").length === 2 &&
-        agentMessageTexts().some((text) => text.includes("argv:--full"))
+        agentMessageTexts().some((text) => text.includes("argv:--workspace"))
           ? true
           : undefined,
-      "both permission steers",
+      "the joined steers",
     );
     expect(loggedPrompts(promptLog)).toEqual([
       "hang",
-      "echo-argv first",
-      "echo-argv second",
+      "echo-argv first\necho-argv second",
     ]);
     expect(
       threadEventsOfType("turn/input/accepted").map(
@@ -4563,8 +4561,7 @@ describe("acp bridge", () => {
 
     const completed = await waitForTurnCompleted();
     expect(completed).toMatchObject({ status: "completed" });
-    expect(agentMessageTexts().join("")).toContain("echo:first-steer");
-    expect(agentMessageTexts().join("")).toContain("echo:second-steer");
+    expect(agentMessageTexts().join("")).toBe("echo:first-steer\nsecond-steer");
     expect(threadEventsOfType("turn/started")).toHaveLength(1);
     expect(threadEventsOfType("turn/completed")).toHaveLength(1);
   });
@@ -4647,31 +4644,6 @@ describe("acp bridge", () => {
 
     expect(await waitForTurnCompleted()).toMatchObject({ status: "completed" });
     expect(agentMessageTexts().join("")).toContain("echo:steer-text");
-  });
-
-  it("cancels a stacked steer prompt that also hangs", async () => {
-    const { providerThreadId } = await startThread();
-    const turnId = sendTurnRequest("turn/start", providerThreadId, {
-      input: [{ type: "text", text: "hang", mentions: [] }],
-    });
-    await waitForResponse(turnId);
-
-    const firstSteerId = sendTurnRequest("turn/steer", providerThreadId, {
-      expectedTurnId: "turn-1",
-      input: [{ type: "text", text: "hang again", mentions: [] }],
-    });
-    const secondSteerId = sendTurnRequest("turn/steer", providerThreadId, {
-      expectedTurnId: "turn-1",
-      input: [{ type: "text", text: "second-steer", mentions: [] }],
-    });
-    await waitForResponse(firstSteerId);
-    await waitForResponse(secondSteerId);
-
-    const completed = await waitForTurnCompleted();
-    expect(completed).toMatchObject({ status: "completed" });
-    expect(agentMessageTexts()).toContain("echo:second-steer");
-    expect(threadEventsOfType("turn/started")).toHaveLength(1);
-    expect(threadEventsOfType("turn/completed")).toHaveLength(1);
   });
 
   describe("steering a running command", () => {
@@ -4877,10 +4849,9 @@ describe("acp bridge", () => {
       expect(commandStatuses()).toEqual(["completed"]);
       expect(promptTexts(requests)).toEqual([
         "run-command:400:then-hang",
-        "notice",
-        "user-steer",
+        "noticeuser-steer",
       ]);
-      expect(agentMessageTexts().join("")).toContain("echo:user-steer");
+      expect(agentMessageTexts().join("")).toContain("notice\nuser-steer");
     });
 
     it("lets the command finish when the agent fails the steering request", async () => {
@@ -5028,9 +4999,13 @@ describe("acp bridge", () => {
       });
       expect(promptTexts(loggedAcpRequests(log))).toEqual([
         "wait-on-background-job",
-        "from-thread",
-        "from-person",
+        "from-threadfrom-person",
       ]);
+      expect(
+        threadEventsOfType("turn/input/accepted").map(
+          (event) => event.clientRequestId,
+        ),
+      ).toEqual(expect.arrayContaining(["creq_bcdefghjkm", "creq_bcdefghjkn"]));
     });
 
     it("leaves a background wait alone for a message that must not interrupt", async () => {
