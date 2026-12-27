@@ -227,6 +227,7 @@ export function createAcpDeltaTranslator(
   const dialect = options.dialect ?? GENERIC_ACP_DIALECT;
   const pathOptions = { cwd: options.cwd };
   const mergedToolCalls = new Map<string, AcpOpenToolCall>();
+  const finishedToolCalls = new Set<string>();
   const fileExistence = new Map<string, Map<string, boolean | undefined>>();
   const filesAddedThisTurn = new Set<string>();
 
@@ -315,10 +316,12 @@ export function createAcpDeltaTranslator(
     unannouncedBridgeCalls.delete(context?.threadId ?? "");
   }
 
-  function hasOpenToolCalls(
+  function hasBlockingToolCalls(
     context: AcpDeltaTranslationContext | undefined,
   ): boolean {
-    return threadCallEntries(context).length > 0;
+    return threadCallEntries(context).some(
+      ([key]) => !finishedToolCalls.has(key),
+    );
   }
 
   function configureInjectedTools(tools: readonly AcpInjectedTool[]): void {
@@ -947,6 +950,7 @@ export function createAcpDeltaTranslator(
         }
         if (isTerminalAcpStatus(merged.status)) {
           mergedToolCalls.delete(key);
+          finishedToolCalls.add(key);
           return toolCallClose({
             context,
             event: merged,
@@ -1470,7 +1474,7 @@ export function createAcpDeltaTranslator(
   return {
     configureInjectedTools,
     getInjectedToolBinding,
-    hasOpenToolCalls,
+    hasBlockingToolCalls,
     noteDelegationReport,
     noteInjectedToolCall,
     notePermissionToolCall,

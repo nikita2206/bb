@@ -1160,6 +1160,20 @@ async function handlePrompt(message) {
       return;
     }
     notifyUpdate(messageChunk("command-finished"));
+  } else if (text.includes("wait-on-background-job")) {
+    // As omp does for a subagent: the call finishes when the job starts, then
+    // reports the job's progress while the prompt stays open.
+    for (const status of ["pending", "completed", "in_progress"]) {
+      notifyUpdate({
+        sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update",
+        toolCallId: "background-job",
+        title: "Start a job",
+        kind: "other",
+        status,
+      });
+    }
+    notifyUpdate(messageChunk("job-started"));
+    return;
   } else if (text.includes("hang-with-open-command")) {
     notifyUpdate({
       sessionUpdate: "tool_call",

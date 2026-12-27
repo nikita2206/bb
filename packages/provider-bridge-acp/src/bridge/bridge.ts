@@ -3512,7 +3512,7 @@ async function pushSteer(
     return;
   }
   session.queuedInputs.push(pending);
-  if (outcome === "refused" && pending.interrupt) {
+  if (pending.interrupt) {
     requestSteerCancel(session);
   }
 }
@@ -3549,7 +3549,7 @@ function toolCallRunning(session: AcpThreadSession): boolean {
   return (
     session.pendingPermissions.size === 0 &&
     session.pendingElicitations.size === 0 &&
-    session.translator.hasOpenToolCalls({ threadId: session.bbThreadId })
+    session.translator.hasBlockingToolCalls({ threadId: session.bbThreadId })
   );
 }
 

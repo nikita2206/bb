@@ -13,6 +13,13 @@ going:
 
 A custom agent can set `dialect` to `grok` or `fx` itself.
 
+`_session/steering` can answer `promptRequired`: the agent runs nothing, but its
+prompt may still be open. omp keeps it open until its background jobs end. A
+person's steer then cancels that prompt and becomes the next one; omp's jobs keep
+running and report to it. A message that must not interrupt waits. A tool call
+that finished and then reports progress again is such a job, so it does not hold
+the cancel.
+
 With any other agent, such as Antigravity:
 
 - **A message that must not interrupt** (a bb notice, or `bb thread tell` from

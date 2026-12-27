@@ -4965,12 +4965,82 @@ describe("acp bridge", () => {
         FAKE_ACP_STEERING: "prompt-required",
       });
 
-      expect(methods(requests)).not.toContain("session/cancel");
       expect(commandStatuses()).toEqual(["completed"]);
       expect(promptTexts(requests)).toEqual([RUNNING_PROMPT, "steer-text"]);
-      expect(agentMessageTexts().join("")).toBe(
-        "command-finishedecho:steer-text",
+      expect(agentMessageTexts().join("")).toContain("echo:steer-text");
+    });
+
+    async function messagesDuringBackgroundJob(
+      messages: { text: string; interrupt: boolean }[],
+    ): Promise<string> {
+      const requestLog = join(workspaceDir, "background-job-requests.jsonl");
+      const { providerThreadId } = await startThread({
+        envVars: {
+          FAKE_ACP_STEERING: "prompt-required",
+          FAKE_ACP_REQUEST_LOG: requestLog,
+        },
+      });
+      await waitForResponse(
+        sendTurnRequest("turn/start", providerThreadId, {
+          input: [
+            { type: "text", text: "wait-on-background-job", mentions: [] },
+          ],
+        }),
       );
+      await waitFor(
+        () => (agentMessageTexts().length > 0 ? true : undefined),
+        "the agent to wait on its job",
+      );
+      const ids = ["creq_bcdefghjkm", "creq_bcdefghjkn"];
+      for (const [index, { text, interrupt }] of messages.entries()) {
+        sendTurnRequest("turn/steer", providerThreadId, {
+          expectedTurnId: "turn-1",
+          clientRequestId: ids[index],
+          interrupt,
+          input: [{ type: "text", text, mentions: [] }],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return requestLog;
+    }
+
+    it("delivers a person's message while the agent only waits on a background job", async () => {
+      const log = await messagesDuringBackgroundJob([
+        { text: "from-person", interrupt: true },
+      ]);
+      expect(await waitForTurnCompleted()).toMatchObject({
+        status: "completed",
+      });
+      expect(promptTexts(loggedAcpRequests(log))).toEqual([
+        "wait-on-background-job",
+        "from-person",
+      ]);
+      expect(agentMessageTexts().join("")).toContain("echo:from-person");
+    });
+
+    it("delivers a person's message queued behind one that must not interrupt a background wait", async () => {
+      const log = await messagesDuringBackgroundJob([
+        { text: "from-thread", interrupt: false },
+        { text: "from-person", interrupt: true },
+      ]);
+      expect(await waitForTurnCompleted()).toMatchObject({
+        status: "completed",
+      });
+      expect(promptTexts(loggedAcpRequests(log))).toEqual([
+        "wait-on-background-job",
+        "from-thread",
+        "from-person",
+      ]);
+    });
+
+    it("leaves a background wait alone for a message that must not interrupt", async () => {
+      const log = await messagesDuringBackgroundJob([
+        { text: "from-thread", interrupt: false },
+      ]);
+      const requests = loggedAcpRequests(log);
+      expect(methods(requests)).toContain("_session/steering");
+      expect(methods(requests)).not.toContain("session/cancel");
+      expect(promptTexts(requests)).toEqual(["wait-on-background-job"]);
     });
   });
 
